@@ -477,19 +477,38 @@ const IPNCallbackNowPayments = async (req, res) => {
   try {
     const eventType = req.body.payment_status;
     const userId = req.body.order_id; // Fixed typo here
-    const id = req.body.purchase_id;
+    const id = req.body.payment_id || req.body.purchase_id;
     const coin = req.body.pay_currency || "BTC";
     const network = req.body.pay_currency || "bitcoin";
     const wallet = req.body.pay_address;
     const order_description = req.body.order_description;
-    const amount = req.body.price_amount || 0; // Note: can get this from pricing object as well
+
+    // Calculate the actual fiat amount paid to handle over/underpayments correctly
+    let amount = parseFloat(req.body.actually_paid_at_fiat);
+    if (isNaN(amount) || amount === 0) {
+      const actuallyPaidCrypto = parseFloat(req.body.actually_paid);
+      const expectedCrypto = parseFloat(req.body.pay_amount);
+      const expectedFiat = parseFloat(req.body.price_amount);
+
+      if (!isNaN(actuallyPaidCrypto) && !isNaN(expectedCrypto) && !isNaN(expectedFiat) && expectedCrypto > 0) {
+        // Compute exact fiat equivalent based on crypto ratio
+        amount = (actuallyPaidCrypto / expectedCrypto) * expectedFiat;
+      } else {
+        // Fallback to original expected amount
+        amount = expectedFiat || parseFloat(req.body.price_amount) || 0;
+      }
+    }
+    // Round to 2 decimal places to avoid floating point issues
+    amount = parseFloat(amount.toFixed(2));
 
     const date = new Date();
+    // Treat 'partially_paid' as successful (CONFIRMED) to add the partial amount to balance
+    const txStatus = (eventType === "finished" || eventType === "partially_paid") ? "CONFIRMED" : "FAILED";
 
     // Get payment document
     const payment = await Payment.findOne({ userId: userId }).exec();
 
-    if (eventType === "finished") {
+    if (eventType === "finished" || eventType === "partially_paid") {
       if (!payment) {
         // Create new payment document
         const newPayment = new Payment({
@@ -498,7 +517,7 @@ const IPNCallbackNowPayments = async (req, res) => {
           transaction: [
             {
               id: id,
-              status: "CONFIRMED",
+              status: txStatus,
               date: date,
               wallet: wallet,
               coin: coin,
@@ -519,32 +538,64 @@ const IPNCallbackNowPayments = async (req, res) => {
           userId: userId,
         });
       } else {
-        // Update existing payment document
-        const existingBal = payment.balance;
-        const newBal = parseFloat(existingBal) + parseFloat(amount);
-        payment.balance = newBal;
-        payment.transaction.push({
-          id: id,
-          status: "CONFIRMED",
-          date: date,
-          wallet: wallet,
-          coin: coin,
-          amount: amount,
-        });
-        await payment.save();
+        // Update existing payment document, using findIndex to deduplicate
+        const existingTxIndex = payment.transaction.findIndex(tx => String(tx.id) === String(id));
+        
+        if (existingTxIndex !== -1) {
+          // Transaction exists, this might be an update (e.g., from partially_paid to finished)
+          const existingTx = payment.transaction[existingTxIndex];
+          const previousAmount = parseFloat(existingTx.amount) || 0;
+          const amountDiff = amount - previousAmount;
+          
+          if (amountDiff > 0) {
+             payment.balance = parseFloat(payment.balance) + amountDiff;
+             payment.transaction[existingTxIndex].amount = amount;
+             payment.transaction[existingTxIndex].status = txStatus;
+             await payment.save();
 
-        logBalanceChange(
-          userId,
-          amount,
-          "credit",
-          "Deposit",
-          payment.balance
-        );
+             logBalanceChange(
+               userId,
+               amountDiff,
+               "credit",
+               "Deposit (Additional)",
+               payment.balance
+             );
+             console.log({
+               message: "Updated existing depo attempt ----Deposited",
+               userId: userId,
+             });
+          } else if (existingTx.status !== txStatus) {
+             payment.transaction[existingTxIndex].status = txStatus;
+             await payment.save();
+          }
+        } else {
+          // Standard update for new transaction
+          const existingBal = payment.balance;
+          const newBal = parseFloat(existingBal) + amount;
+          payment.balance = newBal;
+          payment.transaction.push({
+            id: id,
+            status: txStatus,
+            date: date,
+            wallet: wallet,
+            coin: coin,
+            amount: amount,
+          });
+          await payment.save();
 
-        console.log({
-          message: "Not first time depo attempt ----Deposited",
-          userId: userId,
-        });
+          logBalanceChange(
+            userId,
+            amount,
+            "credit",
+            "Deposit",
+            payment.balance
+          );
+
+          console.log({
+            message: "Not first time depo attempt ----Deposited",
+            userId: userId,
+          });
+        }
       }
     } else if (eventType === "failed" || eventType === "expired") {
       if (!payment) {
@@ -555,7 +606,7 @@ const IPNCallbackNowPayments = async (req, res) => {
           transaction: [
             {
               id: id,
-              status: "FAILED",
+              status: txStatus,
               date: date,
               wallet: wallet,
               coin: coin,
@@ -570,16 +621,22 @@ const IPNCallbackNowPayments = async (req, res) => {
           userId: userId,
         });
       } else {
-        // Update existing payment document
-        payment.transaction.push({
-          id: id,
-          status: "FAILED",
-          date: date,
-          wallet: wallet,
-          coin: coin,
-          amount: 0,
-        });
-        await payment.save();
+        const existingTxIndex = payment.transaction.findIndex(tx => String(tx.id) === String(id));
+        if (existingTxIndex !== -1) {
+          payment.transaction[existingTxIndex].status = txStatus;
+          await payment.save();
+        } else {
+          // Update existing payment document
+          payment.transaction.push({
+            id: id,
+            status: txStatus,
+            date: date,
+            wallet: wallet,
+            coin: coin,
+            amount: 0,
+          });
+          await payment.save();
+        }
 
         console.log({
           message: "Not first time depo attempt ----Failed ",
@@ -588,21 +645,27 @@ const IPNCallbackNowPayments = async (req, res) => {
       }
     }
 
+    if (["finished", "partially_paid", "failed", "expired"].includes(eventType)) {
+      // Find global transaction to avoid duplication
+      const existingGlobalTx = await Transaction.findOne({ id: String(id) }).exec();
 
-    if (["finished", "failed", "expired"].includes(eventType)) {
-      const transaction = new Transaction({
-        userId: userId,
-        id: Math.random().toString(36).substring(6).toUpperCase(),
-        status: eventType === "finished" ? "CONFIRMED" : "FAILED",
-        date: new Date().toISOString().slice(0, 10),
-        wallet: wallet,
-        coin: coin,
-        amount: amount,
-      });
-
-      await transaction.save();
+      if (existingGlobalTx) {
+        existingGlobalTx.status = txStatus;
+        existingGlobalTx.amount = amount;
+        await existingGlobalTx.save();
+      } else {
+        const transaction = new Transaction({
+          userId: userId,
+          id: id || Math.random().toString(36).substring(6).toUpperCase(),
+          status: txStatus,
+          date: new Date().toISOString().slice(0, 10),
+          wallet: wallet,
+          coin: coin,
+          amount: amount,
+        });
+        await transaction.save();
+      }
     }
-
 
     return res
       .status(200)

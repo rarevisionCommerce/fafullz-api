@@ -401,6 +401,7 @@ const deleteProducts = async (req, res) => {
 const updateSsnDobIsValid = async (products) => {
   try {
     const minNum = process.env.MIN_NUM_FOR_VALIDATION || 3;
+    const percentage = process.env.PERCENTAGE_OF_PRODUCTS_TO_VALIDATE || 20;
     console.log("products", products);
     const productIds = products?.filter((item) => item.sellerId !== "theodore").map((item) => item.productId); // filter out product.sellerId === "theodore"
 
@@ -409,8 +410,8 @@ const updateSsnDobIsValid = async (products) => {
     if (productIds?.length < minNum) {
       return true;
     }
-    // only 10 percent of the cart products should be marked as validated
-    const validatedProducts = productIds.slice(0, Math.ceil(productIds.length * 0.1));
+    // only 20 percent of the cart products should be marked as validated
+    const validatedProducts = productIds.slice(0, Math.ceil(productIds.length * (percentage / 100)));
 
     await SsnDob.updateMany({ _id: { $in: validatedProducts } }, { $set: { isValid: "validated" } });
     return true;
