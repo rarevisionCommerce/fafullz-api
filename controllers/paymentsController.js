@@ -46,11 +46,11 @@ const getPaymentAdress = asyncHandler(async (req, res) => {
       } else {
         console.log(
           "Charge created by user:" +
-          userId +
-          " charge code: " +
-          JSON.parse(body).data.code +
-          " at :" +
-          new Date()
+            userId +
+            " charge code: " +
+            JSON.parse(body).data.code +
+            " at :" +
+            new Date(),
         );
         console.log(body);
         const addressObj = {
@@ -384,6 +384,35 @@ const getAllCurrencies = async (req, res) => {
 
     axios(config)
       .then(function (response) {
+        // 1.  array of coins to strip out
+        const unwantedCoins = [
+          "BUSDMATIC",
+          "USDTALGO",
+          "USDTNEAR",
+          "USDCXLM",
+          "USDTEOS",
+          "USDTDOT",
+          "USDTKAVA",
+          "USDCKCC",
+          "USDDBSC",
+          "USDTXTZ",
+          "BEAM",
+          "BTTCBSC",
+          "BNBMAINNET",
+          "DOT",
+          "FIRO",
+          "CUSD",
+        ];
+
+        // 2. Filter the array if it exists in the response
+        if (response.data && response.data.selectedCurrencies) {
+          response.data.selectedCurrencies =
+            response.data.selectedCurrencies.filter(
+              (coin) => !unwantedCoins.includes(coin),
+            );
+        }
+
+        // 3. Send the cleaned response
         res.status(200).json(response.data);
       })
       .catch(function (error) {
@@ -490,7 +519,12 @@ const IPNCallbackNowPayments = async (req, res) => {
       const expectedCrypto = parseFloat(req.body.pay_amount);
       const expectedFiat = parseFloat(req.body.price_amount);
 
-      if (!isNaN(actuallyPaidCrypto) && !isNaN(expectedCrypto) && !isNaN(expectedFiat) && expectedCrypto > 0) {
+      if (
+        !isNaN(actuallyPaidCrypto) &&
+        !isNaN(expectedCrypto) &&
+        !isNaN(expectedFiat) &&
+        expectedCrypto > 0
+      ) {
         // Compute exact fiat equivalent based on crypto ratio
         amount = (actuallyPaidCrypto / expectedCrypto) * expectedFiat;
       } else {
@@ -503,7 +537,10 @@ const IPNCallbackNowPayments = async (req, res) => {
 
     const date = new Date();
     // Treat 'partially_paid' as successful (CONFIRMED) to add the partial amount to balance
-    const txStatus = (eventType === "finished" || eventType === "partially_paid") ? "CONFIRMED" : "FAILED";
+    const txStatus =
+      eventType === "finished" || eventType === "partially_paid"
+        ? "CONFIRMED"
+        : "FAILED";
 
     // Get payment document
     const payment = await Payment.findOne({ userId: userId }).exec();
@@ -531,7 +568,7 @@ const IPNCallbackNowPayments = async (req, res) => {
           amount,
           "credit",
           "Deposit",
-          newPayment.balance
+          newPayment.balance,
         );
         console.log({
           message: "First time depo attempt  ----Deposited ",
@@ -539,34 +576,36 @@ const IPNCallbackNowPayments = async (req, res) => {
         });
       } else {
         // Update existing payment document, using findIndex to deduplicate
-        const existingTxIndex = payment.transaction.findIndex(tx => String(tx.id) === String(id));
-        
+        const existingTxIndex = payment.transaction.findIndex(
+          (tx) => String(tx.id) === String(id),
+        );
+
         if (existingTxIndex !== -1) {
           // Transaction exists, this might be an update (e.g., from partially_paid to finished)
           const existingTx = payment.transaction[existingTxIndex];
           const previousAmount = parseFloat(existingTx.amount) || 0;
           const amountDiff = amount - previousAmount;
-          
-          if (amountDiff > 0) {
-             payment.balance = parseFloat(payment.balance) + amountDiff;
-             payment.transaction[existingTxIndex].amount = amount;
-             payment.transaction[existingTxIndex].status = txStatus;
-             await payment.save();
 
-             logBalanceChange(
-               userId,
-               amountDiff,
-               "credit",
-               "Deposit (Additional)",
-               payment.balance
-             );
-             console.log({
-               message: "Updated existing depo attempt ----Deposited",
-               userId: userId,
-             });
+          if (amountDiff > 0) {
+            payment.balance = parseFloat(payment.balance) + amountDiff;
+            payment.transaction[existingTxIndex].amount = amount;
+            payment.transaction[existingTxIndex].status = txStatus;
+            await payment.save();
+
+            logBalanceChange(
+              userId,
+              amountDiff,
+              "credit",
+              "Deposit (Additional)",
+              payment.balance,
+            );
+            console.log({
+              message: "Updated existing depo attempt ----Deposited",
+              userId: userId,
+            });
           } else if (existingTx.status !== txStatus) {
-             payment.transaction[existingTxIndex].status = txStatus;
-             await payment.save();
+            payment.transaction[existingTxIndex].status = txStatus;
+            await payment.save();
           }
         } else {
           // Standard update for new transaction
@@ -588,7 +627,7 @@ const IPNCallbackNowPayments = async (req, res) => {
             amount,
             "credit",
             "Deposit",
-            payment.balance
+            payment.balance,
           );
 
           console.log({
@@ -621,7 +660,9 @@ const IPNCallbackNowPayments = async (req, res) => {
           userId: userId,
         });
       } else {
-        const existingTxIndex = payment.transaction.findIndex(tx => String(tx.id) === String(id));
+        const existingTxIndex = payment.transaction.findIndex(
+          (tx) => String(tx.id) === String(id),
+        );
         if (existingTxIndex !== -1) {
           payment.transaction[existingTxIndex].status = txStatus;
           await payment.save();
@@ -645,9 +686,13 @@ const IPNCallbackNowPayments = async (req, res) => {
       }
     }
 
-    if (["finished", "partially_paid", "failed", "expired"].includes(eventType)) {
+    if (
+      ["finished", "partially_paid", "failed", "expired"].includes(eventType)
+    ) {
       // Find global transaction to avoid duplication
-      const existingGlobalTx = await Transaction.findOne({ id: String(id) }).exec();
+      const existingGlobalTx = await Transaction.findOne({
+        id: String(id),
+      }).exec();
 
       if (existingGlobalTx) {
         existingGlobalTx.status = txStatus;
@@ -678,19 +723,22 @@ const IPNCallbackNowPayments = async (req, res) => {
 
 const getTransactionHistory = async (req, res) => {
   try {
-    const { userId, status, page, limit, search, startDate, endDate } = req.query;
+    const { userId, status, page, limit, search, startDate, endDate } =
+      req.query;
 
     const query = {};
     if (userId) query.userId = userId;
     if (status) query.status = status;
     if (search) {
-      const matchedUsers = await User.find({ userName: { $regex: search, $options: "i" } }).select('_id');
-      const userIds = matchedUsers.map(u => u._id);
+      const matchedUsers = await User.find({
+        userName: { $regex: search, $options: "i" },
+      }).select("_id");
+      const userIds = matchedUsers.map((u) => u._id);
       query.$or = [
         { id: { $regex: search, $options: "i" } },
         { wallet: { $regex: search, $options: "i" } },
         { status: { $regex: search, $options: "i" } },
-        { userId: { $in: userIds } }
+        { userId: { $in: userIds } },
       ];
     }
     if (startDate) query.createdAt = { $gte: startDate };
@@ -731,7 +779,8 @@ const getTotalUserBalance = async (req, res) => {
       },
     ]);
 
-    const topTenUserBalances = await Payment.find().sort({ balance: -1 })
+    const topTenUserBalances = await Payment.find()
+      .sort({ balance: -1 })
       .limit(10)
       .populate("userId", "userName");
     return res.status(200).json({
@@ -743,8 +792,6 @@ const getTotalUserBalance = async (req, res) => {
     return res.status(500).json({ message: "Something went wrong!" });
   }
 };
-
-
 
 module.exports = {
   getPaymentAdress,
