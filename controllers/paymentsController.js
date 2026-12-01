@@ -708,7 +708,7 @@ const IPNCallbackNowPayments = async (req, res) => {
           coin: coin,
           amount: amount,
         });
-        await transaction.save();
+        // await transaction.save();
       }
     }
 

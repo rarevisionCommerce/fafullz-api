@@ -70,6 +70,7 @@ const checkoutProducts = async (req, res) => {
         // update product status
         product.status = "Sold";
         product.buyerId = userId;
+        product.isPaid = "Is Paid";
         product.purchaseDate = new Date().toISOString();
         product.purchasePrice = product?.price?.price;
         await product.save();
